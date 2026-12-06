@@ -10,13 +10,12 @@
       "${cfg.package}/bin/backplane-serve"
       "--foreground"
       "--home"
-      "/var/lib/backplane"
+      # Never reuse 0.14's state as a native home; the importer requires disjoint homes.
+      "/var/lib/backplane-hub"
       "--host"
       cfg.host
       "--port"
       (toString cfg.port)
-      "--web"
-      "${cfg.package}/libexec/backplane/runtime/resources/backplane-service/web"
     ]
     ++ lib.optional (!cfg.tailscale.enable) "--no-tailscale";
 in {
@@ -26,7 +25,7 @@ in {
       type = lib.types.package;
       default = pkgs.callPackage ./package.nix {};
       defaultText = lib.literalExpression "pkgs.callPackage ./package.nix { }";
-      description = "Backplane package providing backplane-serve and its web assets.";
+      description = "Backplane package providing the native backplane-serve hub.";
     };
     host = lib.mkOption {
       type = lib.types.str;
@@ -89,7 +88,7 @@ in {
       linger = true;
     };
 
-    # A PAM session starts the user manager before the hub uses systemd-run --user.
+    # Keep a user manager available to tools invoked by the hub.
     security.pam.services.backplane.startSession = true;
     networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [cfg.port];
 
@@ -111,6 +110,8 @@ in {
         // {
           HOME = "/var/lib/backplane";
           XDG_CACHE_HOME = "/var/cache/backplane";
+          # Offer the old state for manual import; do not enable BACKPLANE_IMPORT_AUTO.
+          BACKPLANE_IMPORT_FROM = "/var/lib/backplane";
           BACKPLANE_NO_UPDATE = "1";
         };
       serviceConfig =
@@ -119,12 +120,12 @@ in {
           User = "backplane";
           Group = "backplane";
           PAMName = "backplane";
-          StateDirectory = "backplane";
+          StateDirectory = ["backplane" "backplane-hub"];
           CacheDirectory = "backplane";
           StateDirectoryMode = "0700";
           CacheDirectoryMode = "0700";
           UMask = "0077";
-          WorkingDirectory = "/var/lib/backplane";
+          WorkingDirectory = "/var/lib/backplane-hub";
           Restart = "on-failure";
           RestartSec = 5;
           ExecStart = pkgs.writeShellScript "backplane-serve" ''

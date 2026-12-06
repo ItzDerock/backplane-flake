@@ -1,7 +1,8 @@
 {
   description = "Independent Nix packaging for Backplane's official releases";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+  # Native GPUI loads the host Vulkan driver; keep its glibc baseline current.
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs = {
     self,

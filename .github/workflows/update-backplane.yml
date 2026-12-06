@@ -1,0 +1,52 @@
+name: Update Backplane
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-backplane
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: cachix/install-nix-action@v31
+
+      - name: Pin latest stable release
+        id: update
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 nix/update.py
+          if git diff --quiet -- nix/sources.nix; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "version=$(nix eval --raw --file nix/sources.nix version)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and smoke-test
+        if: steps.update.outputs.changed == 'true'
+        run: nix build -L --no-link .#backplane .#checks.x86_64-linux.runtime
+
+      - name: Open pull request
+        if: steps.update.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: update/backplane
+          delete-branch: true
+          add-paths: nix/sources.nix
+          commit-message: "chore: update backplane to ${{ steps.update.outputs.version }}"
+          title: "chore: update backplane to ${{ steps.update.outputs.version }}"
+          body: |
+            Pins upstream [v${{ steps.update.outputs.version }}](https://github.com/BackplaneWorks/Backplane/releases/tag/v${{ steps.update.outputs.version }}) via `nix/update.py`.
+
+            The x86_64-linux package built and passed the runtime smoke check in this run.

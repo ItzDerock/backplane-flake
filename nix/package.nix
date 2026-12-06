@@ -1,4 +1,4 @@
-# Repackage upstream's Electron desktop and bundled Bun hub, not the classic release.
+# Repackage upstream's native desktop, hub, helpers and embedded Chromium runtime.
 {
   lib,
   stdenv,
@@ -33,6 +33,8 @@
   nspr,
   nss,
   pango,
+  vulkan-loader,
+  wayland,
   systemd,
   bash,
   coreutils,
@@ -52,7 +54,7 @@
     or (throw "Backplane has no packaged release for ${stdenv.hostPlatform.system}");
   # Upstream's shell-based integrations resolve these programs through PATH.
   tools = [bash coreutils curl findutils gawk git gnugrep gnused gnutar gzip procps systemd xdg-utils];
-  serviceDir = "$out/libexec/backplane/runtime/resources/backplane-service";
+  runtimeDir = "$out/libexec/backplane";
 in
   stdenv.mkDerivation {
     pname = "backplane";
@@ -61,7 +63,15 @@ in
     src = fetchurl {
       inherit (platform) url hash;
     };
-    sourceRoot = "backplane-${platform.dir}";
+    # The archive has no enclosing directory. Keep build-environment files
+    # outside the source tree copied into the installed runtime.
+    unpackPhase = ''
+      runHook preUnpack
+      mkdir source
+      tar -xzf "$src" -C source
+      cd source
+      runHook postUnpack
+    '';
 
     nativeBuildInputs = [autoPatchelfHook makeWrapper copyDesktopItems wrapGAppsHook3];
     dontWrapGApps = true;
@@ -76,6 +86,8 @@ in
       dbus
       expat
       glib
+      fontconfig
+      freetype
       gtk3
       libgbm
       libx11
@@ -90,6 +102,8 @@ in
       nss
       pango
       systemd
+      vulkan-loader
+      wayland
     ];
     # Bun executables contain appended program data; stripping corrupts them.
     dontStrip = true;
@@ -110,30 +124,31 @@ in
 
     installPhase = ''
       runHook preInstall
-      mkdir -p "$out/libexec/backplane" "$out/bin" "$out/share/icons/hicolor/512x512/apps"
-      cp -a runtime DESKTOP.json MANIFEST.json NOTICES.json PROVENANCE "$out/libexec/backplane/"
-      install -m644 runtime/resources/app/backplane.png "$out/share/icons/hicolor/512x512/apps/backplane.png"
+      mkdir -p "${runtimeDir}" "$out/bin" "$out/share/icons/hicolor/scalable/apps"
+      cp -a . "${runtimeDir}/"
+      install -m644 assets/icon/backplane-desktop.svg "$out/share/icons/hicolor/scalable/apps/backplane.svg"
       runHook postInstall
     '';
 
-    # gappsWrapperArgs is populated during fixup. Create wrappers afterwards,
-    # and keep Chromium's dlopen libraries out of the embedded Bun hub's ELF.
+    # gappsWrapperArgs is populated during fixup. Keep desktop-only dlopen
+    # libraries out of the hub's environment.
     postFixup = ''
 
-      # Keep Chromium's sandbox enabled. The Nix store cannot carry setuid
-      # helpers; use unprivileged user namespaces instead of --no-sandbox.
-      makeWrapper "$out/libexec/backplane/runtime/backplane-desktop" "$out/bin/backplane" \
+      # Keep the native binaries beside their assets and CEF runtime. The
+      # desktop starts this immutable hub directly, without upstream's updater.
+      makeWrapper "${runtimeDir}/backplane-gpui" "$out/bin/backplane" \
         --set BACKPLANE_NO_UPDATE 1 \
-        --set-default BACKPLANE_SERVICE "$out/bin/backplane-serve" \
+        --set-default BACKPLANE_HUB_BIN "$out/bin/backplane-serve" \
         --prefix PATH : ${lib.makeBinPath tools} \
-        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [libglvnd fontconfig freetype]}:/run/opengl-driver/lib \
-        --add-flags --disable-setuid-sandbox \
+        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [libglvnd vulkan-loader wayland]}:/run/opengl-driver/lib \
         "''${gappsWrapperArgs[@]}"
 
-      makeWrapper "${serviceDir}/backplane-serve" "$out/bin/backplane-serve" \
+      # Keep the headless entrypoint's defaults; explicit CLI arguments win.
+      # Subprocess reaping and CAD rendering require their mode flag first.
+      makeShellWrapper "${runtimeDir}/backplane-hub" "$out/bin/backplane-serve" \
         --set BACKPLANE_NO_UPDATE 1 \
         --prefix PATH : ${lib.makeBinPath tools} \
-        --add-flags "--web ${serviceDir}/web"
+        --run 'case "''${1-}" in --render|--agent-reaper) ;; *) set -- --home "''${BACKPLANE_HOME:-$HOME/.backplane/hub}" --port "''${BACKPLANE_PORT:-3787}" "$@" ;; esac'
     '';
 
     passthru = {

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Update sources.nix from the latest stable release or an optional [v]X.Y.Z tag."""
+"""Pin the native desktop and hub from the latest stable release or [v]X.Y.Z."""
 
 import argparse
 import base64
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -19,10 +20,12 @@ PLATFORMS = {"x86_64-linux": "linux-x64", "aarch64-linux": "linux-arm64"}
 
 
 def fetch(url, accept):
-    request = Request(
-        url,
-        headers={"Accept": accept, "User-Agent": "backplane-flake-updater"},
-    )
+    headers = {"Accept": accept, "User-Agent": "backplane-flake-updater"}
+    # Only the API gets credentials; release downloads redirect to other hosts.
+    token = os.environ.get("GITHUB_TOKEN")
+    if token and url.startswith(API):
+        headers["Authorization"] = f"Bearer {token}"
+    request = Request(url, headers=headers)
     with urlopen(request, timeout=60) as response:
         return response.read()
 
@@ -97,7 +100,7 @@ def render_sources(release, requested_tag=None):
         "  platforms = {",
     ]
     for platform, directory in PLATFORMS.items():
-        name = f"backplane-{tag}-{directory}.tar.gz"
+        name = f"backplane-{tag}-{directory}-native.tar.gz"
         asset = find_asset(assets, name)
         url = asset_url(asset, tag)
         digest = api_digest(asset)
@@ -112,7 +115,6 @@ def render_sources(release, requested_tag=None):
         sri = "sha256-" + base64.b64encode(bytes.fromhex(digest)).decode("ascii")
         lines.extend([
             f"    {platform} = {{",
-            f'      dir = "{directory}";',
             f'      url = "{url}";',
             f'      hash = "{sri}";',
             "    };",
